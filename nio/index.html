@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en" data-theme="ink">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Skyfree — say it, it is done</title>
+  <meta name="description" content="Skyfree is a private phone agent: an on-device AI, 137 tools and a luxury-grade design. No account. Free.">
+  <meta name="theme-color" content="#070B14" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F7FAFF" media="(prefers-color-scheme: light)">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://api.groq.com https://generativelanguage.googleapis.com https://openrouter.ai https://en.wikipedia.org https://api.frankfurter.dev https://huggingface.co https://*.hf.co https://cdn.jsdelivr.net https://flm.stonech.at https://text.pollinations.ai https://api.free.ai https://api.tavily.com https://geocoding-api.open-meteo.com https://api.open-meteo.com https://air-quality-api.open-meteo.com https://api.mymemory.translated.net https://api.dictionaryapi.dev https://api.spaceflightnewsapi.net https://api.coinbase.com https://api.gold-api.com https://api.tvmaze.com https://openlibrary.org https://www.themealdb.com https://v2.jokeapi.dev https://dummyjson.com https://bible-api.com https://api.sunrise-sunset.org https://ipwho.is https://date.nager.at https://r.jina.ai https://countriesnow.space https://api.datamuse.com https://opentdb.com http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*; media-src 'self' blob:; worker-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'">
+  <meta name="referrer" content="no-referrer">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="stylesheet" href="app.css?v=16">
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand" aria-label="Skyfree">
+        <span class="mark" aria-hidden="true">S</span>
+        <span class="wordmark">SKYFREE</span>
+        <span class="ver">1.1</span>
+      </div>
+      <button id="modeChip" class="mode-chip" type="button" data-mode="brain" title="Tap to open settings">
+        <span class="pip" aria-hidden="true"></span><span id="modeText">BRAIN</span>
+      </button>
+    </header>
+
+    <main id="view-dive" class="view view-dive">
+      <section id="briefing" class="card briefing hidden"></section>
+      <section id="hero" class="hero">
+        <p class="eyebrow">Private phone agent</p>
+        <h1>Say it.<br><em>It is done.</em></h1>
+        <p class="lede">Skyfree listens, thinks and acts on this phone. Notes and timers stay here. Nio Mind runs on this device. No account.</p>
+        <dl class="hero-stats">
+          <div><dt>137</dt><dd>tools</dd></div>
+          <div><dt>On-device</dt><dd>mind</dd></div>
+          <div><dt>0</dt><dd>accounts</dd></div>
+        </dl>
+      </section>
+      <section id="feed" class="feed" aria-live="polite"></section>
+      <div id="chips" class="quick-chips" aria-label="Quick prompts"></div>
+    </main>
+
+    <main id="view-tools" class="view hidden">
+      <p class="eyebrow">Toolbox</p>
+      <h2 class="view-title">137 tools.<br><em>One voice.</em></h2>
+      <p class="hint">Tap any tool to run its example. Confirm tools ask you first. Everything else is ready at once.</p>
+      <input id="toolSearch" class="search" type="search" placeholder="Search tools, for example: qr, timer, email" autocomplete="off" aria-label="Search tools">
+      <div id="toolList" class="stack"></div>
+    </main>
+
+    <main id="view-vault" class="view hidden">
+      <p class="eyebrow">On this device</p>
+      <h2 class="view-title">Vault</h2>
+      <p class="hint">Saved on this phone only. Nothing is uploaded.</p>
+      <div id="vaultBody" class="stack"></div>
+    </main>
+
+    <main id="view-history" class="view hidden">
+      <div class="row-between">
+        <div>
+          <p class="eyebrow">Last sessions</p>
+          <h2 class="view-title">History</h2>
+        </div>
+        <button id="clearHistory" class="btn ghost small" type="button">Clear</button>
+      </div>
+      <p class="hint">Your sessions, kept on this device.</p>
+      <div id="historyBody" class="stack"></div>
+    </main>
+
+    <main id="view-settings" class="view hidden">
+      <p class="eyebrow">Control room</p>
+      <h2 class="view-title">Settings</h2>
+      <div id="settingsBody" class="stack"></div>
+    </main>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+    <div id="updateBar" class="update-bar hidden" role="status">
+      <span>New version ready.</span>
+      <button id="updateRefresh" class="btn primary small" type="button">Refresh</button>
+    </div>
+
+    <footer class="dock">
+      <div id="liveBar" class="live-bar hidden">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="liveText">Listening…</span>
+        <button id="stopBtn" class="stop-btn" type="button">Stop</button>
+      </div>
+      <form id="composer" class="composer" autocomplete="off">
+        <textarea id="input" rows="1" placeholder="Tell Skyfree what to do…" enterkeyhint="send" aria-label="Message"></textarea>
+        <button id="micBtn" class="mic" type="button" aria-label="Talk">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/><path d="M8.5 21h7"/></svg>
+        </button>
+        <button id="sendBtn" class="send" type="submit" aria-label="Send">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="M5.5 11.5 12 5l6.5 6.5"/></svg>
+        </button>
+      </form>
+      <nav class="tabbar" aria-label="Tabs">
+        <button class="tab active" data-tab="dive" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 20l8-5 8 5-8-17Z"/></svg>Dive
+        </button>
+        <button class="tab" data-tab="tools" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5"/><rect x="13.5" y="4" width="6.5" height="6.5"/><rect x="4" y="13.5" width="6.5" height="6.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5"/></svg>Tools
+        </button>
+        <button class="tab" data-tab="vault" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v12H4z"/><path d="M3 4h18v4H3z"/><path d="M10 12h4"/></svg>Vault
+        </button>
+        <button class="tab" data-tab="history" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>History
+        </button>
+        <button class="tab" data-tab="settings" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h9M18 7h1M5 17h1M10 17h9M5 12h3M12 12h7"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/><circle cx="10" cy="12" r="2"/></svg>Settings
+        </button>
+      </nav>
+    </footer>
+  </div>
+
+  <div id="sheet" class="sheet-wrap hidden">
+    <div id="sheetBack" class="sheet-back"></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+      <div class="sheet-grab" aria-hidden="true"></div>
+      <p class="eyebrow">Confirmation</p>
+      <h3 id="sheetTitle">Allow this action?</h3>
+      <p id="sheetSummary" class="sheet-summary"></p>
+      <pre id="sheetDetail" class="sheet-detail"></pre>
+      <div class="sheet-actions">
+        <button id="sheetCancel" class="btn ghost" type="button">Cancel</button>
+        <button id="sheetAllow" class="btn primary" type="button">Allow once</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./vendor/qrcode/qrcode.js"></script>
+  <script type="module" src="./app.js?v=16"></script>
+</body>
+</html>

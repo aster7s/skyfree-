@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Skyfree Bridge</string>
+    <string name="accessibility_label">Skyfree Bridge</string>
+    <string name="accessibility_summary">Lets Skyfree see and act in the apps you allow.</string>
+    <string name="accessibility_description">Skyfree Bridge reads the screen tree and taps, types and swipes only in apps on your allowlist. It redacts password fields. It pauses for you on login, 2FA, CAPTCHA and payment.</string>
+    <string name="notification_listener_label">Skyfree Bridge notifications</string>
+    <string name="tile_label">Skyfree Bridge</string>
+</resources>

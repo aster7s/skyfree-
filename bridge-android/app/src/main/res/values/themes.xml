@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Bridge" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">#0E1728</item>
+        <item name="android:colorPrimaryDark">#070B14</item>
+        <item name="android:colorAccent">#C8A96A</item>
+        <item name="android:windowBackground">#070B14</item>
+        <item name="android:textColorPrimary">#F2F5FA</item>
+        <item name="android:textColorSecondary">#A9B4C4</item>
+        <item name="android:statusBarColor">#070B14</item>
+        <item name="android:navigationBarColor">#070B14</item>
+    </style>
+</resources>

@@ -1,0 +1,20 @@
+# Dependencies and build outputs
+node_modules/
+.gradle/
+.kotlin/
+build/
+dist/
+*.apk
+*.aab
+*.log
+
+# Local secrets and local config
+.env
+.env.*
+*.jks
+*.keystore
+local.properties
+
+# OS and editor files
+.DS_Store
+Thumbs.db

@@ -1,0 +1,11 @@
+{
+  "name": "skyfree",
+  "private": true,
+  "version": "1.1.0",
+  "type": "module",
+  "description": "Skyfree: a private phone agent with an on-device AI (Nio Mind), 137 tools, and a luxury-grade design. No account. Free.",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "icons": "python3 icons/gen_icons.py"
+  }
+}
