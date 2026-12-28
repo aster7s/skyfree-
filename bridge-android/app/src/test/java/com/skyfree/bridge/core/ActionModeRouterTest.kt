@@ -174,7 +174,7 @@ class ActionModeRouterTest {
         f.router.handle(f.req("GET", "/observe"))
         assertEquals(0, f.actionLimiter.used())
         f.actionLimiter.consumeMany(50)
-        f.router.handle(f.req("POST", "/stop", mapOf()))
+        f.router.handle(f.req("POST", "/stop", mapOf<String, Any?>()))
         assertEquals(0, f.actionLimiter.used())
         assertEquals(true, f.backend.stopped)
     }
