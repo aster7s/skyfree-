@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import com.skyfree.bridge.core.AppAllowlist
+import com.skyfree.bridge.core.StepLimiter
 import com.skyfree.bridge.core.AuditLog
 import com.skyfree.bridge.core.BridgeBackend
 import com.skyfree.bridge.core.ElementInfo
@@ -24,7 +25,6 @@ import com.skyfree.bridge.core.GestureTokens
 import com.skyfree.bridge.core.HttpRouter
 import com.skyfree.bridge.core.Json
 import com.skyfree.bridge.core.NotificationPolicy
-import com.skyfree.bridge.core.StepLimiter
 import com.skyfree.bridge.core.TokenAuth
 import java.io.File
 import java.io.FileOutputStream
@@ -40,7 +40,7 @@ class BridgeApp : Application() {
 // Process-wide state. The token is made again on every process start, so it
 // rotates on app or server restart.
 object BridgeRuntime {
-    const val VERSION = "1.0.0"
+    const val VERSION = "1.1.0"
     const val DEFAULT_PORT = 8765
     private const val PREFS = "skyfree_bridge"
 
@@ -53,6 +53,7 @@ object BridgeRuntime {
     val allowlist = AppAllowlist()
     val notificationPolicy = NotificationPolicy()
     val stepLimiter = StepLimiter(12)
+    val actionStepLimiter = StepLimiter(200)
     val askGate = com.skyfree.bridge.core.AskUserGate()
     val gestureTokens = GestureTokens()
     lateinit var audit: AuditLog
@@ -102,6 +103,7 @@ object BridgeRuntime {
                 notifications = notificationPolicy,
                 backend = backend,
                 version = VERSION,
+                actionStepLimiter = actionStepLimiter,
             )
             initialized = true
         }
@@ -191,6 +193,9 @@ class AndroidBridgeBackend : BridgeBackend {
         if (service != null) {
             caps.add("observe")
             caps.add("act")
+            caps.add("act_batch")
+            caps.add("foreground")
+            caps.add("frame_diff")
             if (Build.VERSION.SDK_INT >= 30 || BridgeRuntime.mediaProjection != null) caps.add("screenshot")
         }
         if (notif() != null) caps.add("notifications")
@@ -199,10 +204,112 @@ class AndroidBridgeBackend : BridgeBackend {
             "version" to BridgeRuntime.VERSION,
             "capabilities" to caps,
             "apps_allowlist" to BridgeRuntime.allowlist.list(),
+            "action_step_cap" to BridgeRuntime.actionStepLimiter.maxSteps,
+            "target_tap_gap_ms" to 40,
+            "max_gestures_per_sec" to 40,
         )
     }
 
     override fun currentApp(): String = acc()?.currentApp() ?: ""
+
+    override fun currentActivity(): String = acc()?.currentActivity() ?: ""
+
+    override fun foreground(): Map<String, Any?> = Json.obj(
+        "ok" to true,
+        "package" to currentApp(),
+        "activity" to currentActivity(),
+    )
+
+    // Frame diff for WebView / Flutter / RN fallback. Samples the screen at a
+    // small scale and compares with the previous frame. On demand only.
+    private var lastFrame: IntArray? = null
+    private var lastFrameWidth = 0
+    private var lastFrameHeight = 0
+
+    @Synchronized
+    override fun frameDiff(body: Map<String, Any?>): Map<String, Any?> {
+        val scale = ((body["scale"] as? Number)?.toFloat() ?: 0.3f).coerceIn(0.05f, 1.0f)
+        val shot = screenshot(mapOf("scale" to scale, "format" to "png"))
+        if (shot["ok"] != true) {
+            val err = shot["error"] as? String ?: "screenshot_failed"
+            return Json.obj("ok" to false, "error" to err, "changed" to false, "diff_ratio" to 0.0, "width" to 0, "height" to 0)
+        }
+        val b64 = shot["base64"] as? String ?: return Json.obj("ok" to false, "error" to "no_frame", "changed" to false, "diff_ratio" to 0.0, "width" to 0, "height" to 0)
+        val bytes = try { Base64.decode(b64, Base64.NO_WRAP) } catch (_: Exception) { null }
+            ?: return Json.obj("ok" to false, "error" to "bad_frame", "changed" to false, "diff_ratio" to 0.0, "width" to 0, "height" to 0)
+        val bmp = try { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) } catch (_: Exception) { null }
+            ?: return Json.obj("ok" to false, "error" to "bad_frame", "changed" to false, "diff_ratio" to 0.0, "width" to 0, "height" to 0)
+        val targetW = (bmp.width * scale).toInt().coerceAtLeast(1)
+        val step = (bmp.width / targetW).coerceAtLeast(1)
+        val gw = (bmp.width / step).coerceAtLeast(1)
+        val gh = (bmp.height / step).coerceAtLeast(1)
+        val pixels = IntArray(gw * gh)
+        var idx = 0
+        var y = 0
+        while (y < bmp.height && idx < pixels.size) {
+            var x = 0
+            while (x < bmp.width && idx < pixels.size) {
+                pixels[idx++] = bmp.getPixel(x, y)
+                x += step
+            }
+            y += step
+        }
+        try { bmp.recycle() } catch (_: Exception) {}
+        val prev = lastFrame
+        var ratio = 0.0
+        if (prev != null && prev.size == pixels.size) {
+            var diff = 0
+            for (i in pixels.indices) {
+                val a = pixels[i]
+                val b = prev[i]
+                val dr = kotlin.math.abs(((a shr 16) and 0xFF) - ((b shr 16) and 0xFF))
+                val dg = kotlin.math.abs(((a shr 8) and 0xFF) - ((b shr 8) and 0xFF))
+                val db = kotlin.math.abs((a and 0xFF) - (b and 0xFF))
+                if (dr + dg + db > 24) diff++
+            }
+            ratio = diff.toDouble() / pixels.size.toDouble()
+        }
+        lastFrame = pixels
+        lastFrameWidth = gw
+        lastFrameHeight = gh
+        return Json.obj(
+            "ok" to true,
+            "changed" to (prev != null && ratio > 0.004),
+            "diff_ratio" to ((ratio * 10000).toLong() / 10000.0),
+            "width" to lastFrameWidth,
+            "height" to lastFrameHeight,
+        )
+    }
+
+    // ML Kit OCR is not bundled (keeps the APK small). Brain uses frame_diff.
+    override fun ocr(body: Map<String, Any?>): Map<String, Any?> =
+        Json.obj("ok" to false, "error" to "unavailable", "text" to "", "boxes" to emptyList<Any?>())
+
+    // On-demand screenshot with optional scale and jpeg format.
+    override fun screenshot(body: Map<String, Any?>): Map<String, Any?> {
+        val raw = screenshot()
+        if (raw["ok"] == false && raw["base64"] == null) return raw
+        val scale = ((body["scale"] as? Number)?.toFloat() ?: 1.0f).coerceIn(0.1f, 1.0f)
+        val fmt = ((body["format"] as? String) ?: "png").lowercase()
+        if (scale >= 0.999f && fmt != "jpeg" && fmt != "jpg") return raw
+        val b64 = raw["base64"] as? String ?: return raw
+        return try {
+            val bytes = Base64.decode(b64, Base64.NO_WRAP)
+            val src = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return raw
+            val w = (src.width * scale).toInt().coerceAtLeast(1)
+            val h = (src.height * scale).toInt().coerceAtLeast(1)
+            val scaled = if (w == src.width && h == src.height) src else android.graphics.Bitmap.createScaledBitmap(src, w, h, true)
+            val out = java.io.ByteArrayOutputStream()
+            if (fmt == "jpeg" || fmt == "jpg") scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, out)
+            else scaled.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            if (scaled !== src) try { scaled.recycle() } catch (_: Exception) {}
+            try { src.recycle() } catch (_: Exception) {}
+            Json.obj("ok" to true, "base64" to encoded, "width" to w, "height" to h, "format" to (if (fmt == "jpeg" || fmt == "jpg") "jpeg" else "png"))
+        } catch (_: Exception) {
+            raw
+        }
+    }
 
     override fun observe(since: String?): Map<String, Any?> {
         val service = acc() ?: return Json.obj(
@@ -257,6 +364,7 @@ class AndroidBridgeBackend : BridgeBackend {
     }
 
     override fun stop(): Map<String, Any?> {
+        lastFrame = null
         acc()?.clearTargets()
         BridgeRuntime.askGate.stop()
         OverlayBubble.hideAsk(BridgeRuntime.context)

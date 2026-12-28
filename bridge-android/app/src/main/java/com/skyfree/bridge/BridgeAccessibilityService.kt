@@ -90,6 +90,9 @@ class BridgeAccessibilityService : AccessibilityService() {
     fun currentApp(): String = activePackage.ifBlank { lastEventPackage }
 
     @Synchronized
+    fun currentActivity(): String = activeActivity
+
+    @Synchronized
     fun clearTargets() {
         nodeByRef.clear()
     }
@@ -210,6 +213,7 @@ class BridgeAccessibilityService : AccessibilityService() {
         val action = body["action"] as? String ?: return fail("bad_action")
         return when (action) {
             "tap" -> actTap(body, long = false)
+            "merge_taps" -> actTap(body, long = false)
             "long_press" -> actTap(body, long = true)
             "swipe" -> actSwipe(body)
             "scroll" -> actScroll(body)
@@ -222,25 +226,73 @@ class BridgeAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun displayPoint(x: Number, y: Number, normalized: Boolean): Pair<Float, Float> {
+        if (normalized) {
+            val dm = resources.displayMetrics
+            return Pair(x.toFloat() * dm.widthPixels, y.toFloat() * dm.heightPixels)
+        }
+        return Pair(x.toFloat(), y.toFloat())
+    }
+
     private fun actTap(body: Map<String, Any?>, long: Boolean): Map<String, Any?> {
-        val ref = body["ref"] as? String ?: return fail("ref_required")
-        val node = nodeByRef[ref] ?: return fail("element_not_found")
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        if (rect.isEmpty) return fail("element_has_no_bounds")
-        val cx = rect.centerX().toFloat()
-        val cy = rect.centerY().toFloat()
+        val ref = body["ref"] as? String
+        val node: AccessibilityNodeInfo?
+        val cx: Float
+        val cy: Float
+        if (ref != null) {
+            val n = nodeByRef[ref] ?: return fail("element_not_found")
+            val rect = Rect()
+            n.getBoundsInScreen(rect)
+            if (rect.isEmpty) return fail("element_has_no_bounds")
+            node = n
+            cx = rect.centerX().toFloat()
+            cy = rect.centerY().toFloat()
+        } else {
+            val xn = body["x"] as? Number ?: return fail("ref_or_xy_required")
+            val yn = body["y"] as? Number ?: return fail("ref_or_xy_required")
+            val p = displayPoint(xn, yn, body["normalized"] == true)
+            node = null
+            cx = p.first
+            cy = p.second
+        }
+        val rawCount = (body["count"] as? Number)?.toInt() ?: 1
+        val count = rawCount.coerceIn(1, 10)
+        val merge = body["merge_taps"] == true || body["action"] == "merge_taps"
+        val duration = if (long) 700L else 70L
         var method = if (long) "gesture_long_press" else "gesture_tap"
+
+        // Merged taps: 1-10 taps at the same point packed into ONE
+        // GestureDescription. This amortizes the 5-7 ms dispatch round trip.
+        if (!long && merge && count > 1 && !OverlayBubble.coversPoint(cx, cy)) {
+            val builder = GestureDescription.Builder()
+            for (i in 0 until count) {
+                val path = Path().apply { moveTo(cx, cy); lineTo(cx, cy) }
+                val stroke = GestureDescription.StrokeDescription(path, i * (duration + 12L), duration)
+                builder.addStroke(stroke)
+            }
+            val status = dispatchStatus(builder.build())
+            if (status == "ok") {
+                return Json.obj("ok" to true, "action" to "tap", "ref" to ref, "method" to "gesture_merged_taps", "count" to count, "gestures" to 1)
+            }
+            if (status == "cancelled") return fail("gesture_cancelled")
+        }
+
         var ok = false
+        var status = "failed"
         // A system overlay (our bubble) or a covered node falls back to ACTION_CLICK.
         if (!OverlayBubble.coversPoint(cx, cy)) {
-            ok = if (long) gestureTap(cx, cy, 700L) else gestureTap(cx, cy, 70L)
+            val path = Path().apply { moveTo(cx, cy); lineTo(cx, cy) }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, duration.coerceAtLeast(1L))
+            status = dispatchStatus(GestureDescription.Builder().addStroke(stroke).build())
+            ok = status == "ok"
         }
-        if (!ok) {
+        // A real finger touch cancels synthetic gestures. Never hide that.
+        if (status == "cancelled") return fail("gesture_cancelled")
+        if (!ok && node != null) {
             ok = node.performAction(if (long) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK)
             method = if (long) "action_long_click" else "action_click"
         }
-        if (!ok) {
+        if (!ok && node != null) {
             val parent = node.parent
             if (parent != null && parent.isClickable) {
                 ok = parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -248,7 +300,7 @@ class BridgeAccessibilityService : AccessibilityService() {
             }
         }
         if (!ok) return fail("tap_failed")
-        return Json.obj("ok" to true, "action" to if (long) "long_press" else "tap", "ref" to ref, "method" to method)
+        return Json.obj("ok" to true, "action" to if (long) "long_press" else "tap", "ref" to ref, "method" to method, "count" to count)
     }
 
     private fun gestureTap(x: Float, y: Float, durationMs: Long): Boolean {
@@ -257,10 +309,11 @@ class BridgeAccessibilityService : AccessibilityService() {
         return dispatch(GestureDescription.Builder().addStroke(stroke).build())
     }
 
-    private fun dispatch(gesture: GestureDescription): Boolean {
-        if (Build.VERSION.SDK_INT < 24) return false
+    private fun dispatchStatus(gesture: GestureDescription): String {
+        if (Build.VERSION.SDK_INT < 24) return "failed"
         val latch = CountDownLatch(1)
         var completed = false
+        var cancelled = false
         val ok = try {
             dispatchGesture(
                 gesture,
@@ -270,6 +323,7 @@ class BridgeAccessibilityService : AccessibilityService() {
                         latch.countDown()
                     }
                     override fun onCancelled(g: GestureDescription?) {
+                        cancelled = true
                         latch.countDown()
                     }
                 },
@@ -278,10 +332,16 @@ class BridgeAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {
             false
         }
-        if (!ok) return false
-        latch.await(1800, TimeUnit.MILLISECONDS)
-        return completed
+        if (!ok) return "failed"
+        latch.await(2500, TimeUnit.MILLISECONDS)
+        return when {
+            completed -> "ok"
+            cancelled -> "cancelled"
+            else -> "failed"
+        }
     }
+
+    private fun dispatch(gesture: GestureDescription): Boolean = dispatchStatus(gesture) == "ok"
 
     private fun actSwipe(body: Map<String, Any?>): Map<String, Any?> {
         val x1 = (body["x1"] as? Number)?.toFloat() ?: return fail("x1_required")
