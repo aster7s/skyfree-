@@ -133,12 +133,12 @@ class ActionModeRouterTest {
         assertEquals(200, res.status)
         val out = f.json(res)
         assertEquals(true, out["ok"])
-        assertEquals(5, out["taps"])
-        assertEquals(1, out["gestures"])
+        assertEquals(5L, out["taps"])
+        assertEquals(1L, out["gestures"])
         assertEquals(true, out["merged"])
-        assertEquals(15, out["gap_ms"])
-        assertEquals(200, out["step_cap"])
-        assertEquals(6, out["steps_used"])
+        assertEquals(15L, out["gap_ms"])
+        assertEquals(200L, out["step_cap"])
+        assertEquals(6L, out["steps_used"])
         assertTrue((out["actual_rate"] as Number).toDouble() <= 40.0)
         assertEquals(2, f.backend.acts.size)
         // N taps packed into ONE backend gesture call with merge_taps + count.
@@ -152,11 +152,11 @@ class ActionModeRouterTest {
         val f = Fixture()
         val res = f.router.handle(f.req("POST", "/act_batch", listOf(mapOf("action" to "wait", "ms" to 1))))
         assertEquals(200, res.status)
-        assertEquals(40, f.json(res)["gap_ms"])
+        assertEquals(40L, f.json(res)["gap_ms"])
         val low = f.router.handle(f.req("POST", "/act_batch", mapOf("gap_ms" to 1, "actions" to listOf(mapOf("action" to "wait", "ms" to 1)))))
-        assertEquals(15, f.json(low)["gap_ms"])
+        assertEquals(15L, f.json(low)["gap_ms"])
         val high = f.router.handle(f.req("POST", "/act_batch", mapOf("gap_ms" to 9999, "actions" to listOf(mapOf("action" to "wait", "ms" to 1)))))
-        assertEquals(200, f.json(high)["gap_ms"])
+        assertEquals(200L, f.json(high)["gap_ms"])
     }
 
     @Test
@@ -169,7 +169,7 @@ class ActionModeRouterTest {
         val over = f.router.handle(f.req("POST", "/act_batch", mapOf("actions" to listOf(mapOf("action" to "tap", "ref" to "e1", "count" to 1)))))
         assertEquals(429, over.status)
         assertEquals("step_limit", f.json(over)["error"])
-        assertEquals(200, f.json(over)["step_cap"])
+        assertEquals(200L, f.json(over)["step_cap"])
         // Full observe resets the Action Mode cap; /stop resets too.
         f.router.handle(f.req("GET", "/observe"))
         assertEquals(0, f.actionLimiter.used())

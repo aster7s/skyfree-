@@ -102,7 +102,7 @@ class TapRateLimiter(
     fun ratePerSec(): Double {
         val now = clock()
         prune(now)
-        return stamps.size.toDouble()
+        return stamps.count { it <= now }.toDouble()
     }
 
     private fun prune(now: Long) {
