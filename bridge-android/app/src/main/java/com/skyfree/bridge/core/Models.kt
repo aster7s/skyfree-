@@ -17,6 +17,14 @@ interface BridgeBackend {
     fun observe(since: String?): Map<String, Any?>
     fun act(body: Map<String, Any?>): Map<String, Any?>
     fun screenshot(): Map<String, Any?>
+    fun foreground(): Map<String, Any?> = Json.obj("ok" to true, "package" to currentApp(), "activity" to "")
+    fun frameDiff(body: Map<String, Any?>): Map<String, Any?> =
+        Json.obj("ok" to false, "error" to "unavailable", "changed" to false, "diff_ratio" to 0.0, "width" to 0, "height" to 0)
+    fun ocr(body: Map<String, Any?>): Map<String, Any?> =
+        Json.obj("ok" to false, "error" to "unavailable", "text" to "", "boxes" to emptyList<Any?>())
+    // Default keeps old backends working; the Android backend applies scale/format.
+    fun screenshot(body: Map<String, Any?>): Map<String, Any?> = screenshot()
+    fun currentActivity(): String = ""
     fun notifications(): List<Map<String, Any?>>
     fun notificationApp(id: String): String?
     fun notificationAct(body: Map<String, Any?>): Map<String, Any?>

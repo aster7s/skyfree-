@@ -105,6 +105,14 @@ class StepLimiter(val maxSteps: Int = 12) {
     }
 
     @Synchronized
+    fun consumeMany(count: Int): Boolean {
+        val n = count.coerceAtLeast(1)
+        if (maxSteps <= 0 || steps + n > maxSteps) return false
+        steps += n
+        return true
+    }
+
+    @Synchronized
     fun used(): Int = steps
 
     @Synchronized
