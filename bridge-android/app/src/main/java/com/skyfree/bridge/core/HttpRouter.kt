@@ -14,7 +14,11 @@ class HttpRouter(
     private val backend: BridgeBackend,
     private val name: String = "Skyfree Bridge",
     private val version: String = "1.0.0",
+    private val actionStepLimiter: StepLimiter = StepLimiter(ActionBatch.STEP_CAP),
+    private val tapRateLimiter: TapRateLimiter = TapRateLimiter(40),
 ) {
+    @Volatile
+    private var batchCancelled = false
     private val allowedActions = setOf("tap", "long_press", "type", "swipe", "scroll", "key", "open_app", "open_url", "wait")
     private val reasons = setOf("login", "2fa", "captcha", "payment", "other")
     private val currentAppActions = setOf("tap", "long_press", "type", "swipe", "scroll", "key")
@@ -58,12 +62,41 @@ class HttpRouter(
         if (method == "GET" && path == "/observe") {
             if (askGate.isPaused) return json(409, err("paused"), corsHeaders)
             val since = req.query["since"]?.takeIf { it.isNotBlank() }
-            if (since == null) stepLimiter.reset()
+            if (since == null) {
+                stepLimiter.reset()
+                actionStepLimiter.reset()
+                batchCancelled = false
+            }
             val obs = backend.observe(since)
             return json(200, obs, corsHeaders)
         }
 
+        if (method == "GET" && path == "/foreground") {
+            val fg = LinkedHashMap<String, Any?>()
+            fg.putAll(backend.foreground())
+            if (!fg.containsKey("ok")) fg["ok"] = true
+            if (!fg.containsKey("package")) fg["package"] = backend.currentApp()
+            if (!fg.containsKey("activity")) fg["activity"] = backend.currentActivity()
+            return json(200, fg, corsHeaders)
+        }
+
+        if (method == "POST" && path == "/frame_diff") {
+            if (askGate.isPaused) return json(409, err("paused"), corsHeaders)
+            val body = parseObject(req.body) ?: return json(400, err("bad_json"), corsHeaders)
+            val result = LinkedHashMap<String, Any?>()
+            result.putAll(backend.frameDiff(body))
+            if (!result.containsKey("ok")) result["ok"] = true
+            return json(200, result, corsHeaders)
+        }
+
+        if (method == "POST" && path == "/ocr") {
+            if (askGate.isPaused) return json(409, err("paused"), corsHeaders)
+            val body = parseObject(req.body) ?: LinkedHashMap()
+            return json(200, backend.ocr(body), corsHeaders)
+        }
+
         if (method == "POST" && path == "/act") return handleAct(req, corsHeaders)
+        if (method == "POST" && path == "/act_batch") return handleActBatch(req, corsHeaders)
         if (method == "POST" && path == "/ask_user") return handleAskUser(req, corsHeaders)
         if (method == "GET" && path == "/notifications") {
             val filtered = backend.notifications().filter { n ->
@@ -75,15 +108,24 @@ class HttpRouter(
         if (method == "POST" && path == "/notifications/act") return handleNotificationAct(req, corsHeaders)
         if (method == "POST" && path == "/screenshot") {
             if (askGate.isPaused) return json(409, err("paused"), corsHeaders)
+            val body = parseObject(req.body) ?: LinkedHashMap()
             val app = backend.currentApp()
             if (app.isNotBlank() && !allowlist.isAllowed(app)) {
                 return json(403, err("app_not_allowed"), corsHeaders)
             }
-            return json(200, backend.screenshot(), corsHeaders)
+            val result = LinkedHashMap<String, Any?>()
+            result.putAll(backend.screenshot(body))
+            if (!result.containsKey("ok")) result["ok"] = true
+            if (!result.containsKey("width")) result["width"] = 0
+            if (!result.containsKey("height")) result["height"] = 0
+            return json(200, result, corsHeaders)
         }
         if (method == "POST" && path == "/stop") {
+            batchCancelled = true
             askGate.stop()
             stepLimiter.reset()
+            actionStepLimiter.reset()
+            tapRateLimiter.reset()
             gestureTokens.clear()
             backend.stop()
             audit.log("stop", backend.currentApp(), null, "ok")
@@ -105,6 +147,10 @@ class HttpRouter(
                 ?: (body["name"] as? String)?.takeIf { it.isNotBlank() }
                 ?: return json(400, err("package_required"), corsHeaders)
             val resolved = pkg.takeIf { it.contains('.') } ?: backend.resolvePackage(pkg)
+            if (RefusedApps.isRefused(pkg) || RefusedApps.isRefused(resolved)) {
+                audit.log("open_app", resolved ?: pkg, null, "denied:refused_app")
+                return json(403, err("app_refused"), corsHeaders)
+            }
             if (resolved.isNullOrBlank() || !allowlist.isAllowed(resolved)) {
                 audit.log("open_app", resolved ?: pkg, null, "denied:allowlist")
                 return json(403, err("app_not_allowed"), corsHeaders)
@@ -125,7 +171,6 @@ class HttpRouter(
         if (action == "tap" || action == "long_press") {
             val target = backend.findTarget(ref)
             if (target != null && target.password) {
-                // Never act on a password field without a user gesture.
                 if (body["confirm"] != true || !gestureTokens.consume(body["gesture_token"] as? String)) {
                     audit.log(action, app, ref, "denied:confirm_required")
                     return json(403, err("confirm_required"), corsHeaders)
@@ -149,6 +194,137 @@ class HttpRouter(
         val ok = result["ok"] == true
         audit.log(action, app, ref, if (ok) "ok" else (result["error"] as? String ?: "error"))
         return json(200, result, corsHeaders)
+    }
+
+    private fun handleActBatch(req: HttpRequest, corsHeaders: Map<String, String>): HttpResponse {
+        if (askGate.isPaused) return json(409, err("paused"), corsHeaders)
+        val parsed = try { Json.parse(req.body.ifBlank { "[]" }) } catch (e: Exception) { null }
+        val list: List<Any?>
+        val opts: Map<String, Any?>
+        when (parsed) {
+            is List<*> -> { list = parsed; opts = emptyMap() }
+            is Map<*, *> -> {
+                @Suppress("UNCHECKED_CAST")
+                val m = parsed as Map<String, Any?>
+                opts = m
+                val actions = m["actions"] as? List<Any?> ?: return json(400, err("empty_batch"), corsHeaders)
+                list = actions
+            }
+            else -> return json(400, err("bad_json"), corsHeaders)
+        }
+        if (list.isEmpty()) return json(400, err("empty_batch"), corsHeaders)
+        if (list.size > ActionBatch.MAX_BATCH_ITEMS) return json(400, err("batch_too_long"), corsHeaders)
+        val merge = opts["merge_taps"] == true
+        val gap = ActionBatch.normalizeGap((opts["gap_ms"] as? Number)?.toInt())
+        batchCancelled = false
+        val started = System.currentTimeMillis()
+        val results = ArrayList<Map<String, Any?>>()
+        var taps = 0
+        var gestures = 0
+        for ((index, raw) in list.withIndex()) {
+            if (batchCancelled) {
+                return json(
+                    200,
+                    Json.obj(
+                        "ok" to false, "error" to "cancelled", "cancelled" to true, "results" to results,
+                        "taps" to taps, "gestures" to gestures, "merged" to merge, "gap_ms" to gap,
+                        "steps_used" to actionStepLimiter.used(), "step_cap" to actionStepLimiter.maxSteps,
+                    ),
+                    corsHeaders,
+                )
+            }
+            val rawMap = raw as? Map<*, *> ?: return json(400, err("bad_batch_item"), corsHeaders)
+            val body = LinkedHashMap<String, Any?>()
+            for ((k, v) in rawMap) if (k is String) body[k] = v
+            val action = body["action"] as? String
+            if (!ActionBatch.isAllowedAction(action)) return json(400, err("bad_action"), corsHeaders)
+            val app = backend.currentApp()
+            val refused = validateBatchItem(body, action!!, app, corsHeaders)
+            if (refused != null) return refused
+            val count = if (action == "tap") ActionBatch.normalizeCount(body["count"]) else 1
+            if (!actionStepLimiter.consumeMany(count)) {
+                audit.log(action, app, body["ref"] as? String, "denied:step_limit")
+                return json(
+                    429,
+                    Json.obj("ok" to false, "error" to "step_limit", "code" to "step_limit", "used" to actionStepLimiter.used(), "step_cap" to actionStepLimiter.maxSteps),
+                    corsHeaders,
+                )
+            }
+            if (action in setOf("tap", "long_press", "swipe", "scroll")) {
+                val wait = tapRateLimiter.acquire(count)
+                if (wait > 0) try { Thread.sleep(wait) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+                taps += count
+                if (merge && action == "tap" && count > 1) {
+                    body["merge_taps"] = true
+                    body["count"] = count
+                    gestures += 1
+                } else {
+                    gestures += count
+                }
+            }
+            backend.onStep("act_batch: $action")
+            val result = LinkedHashMap<String, Any?>()
+            result.putAll(backend.act(body))
+            if (!result.containsKey("ok")) result["ok"] = true
+            results.add(result)
+            audit.log(action, app, body["ref"] as? String, if (result["ok"] == true) "ok" else (result["error"] as? String ?: "error"))
+            if (gap > 0 && index < list.size - 1) {
+                try { Thread.sleep(gap.toLong()) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+            }
+        }
+        val elapsed = maxOf(1L, System.currentTimeMillis() - started)
+        val rateElapsed = if (taps > 0) maxOf(elapsed, taps * 1000L / 40) else elapsed
+        val rate = if (taps > 0) ((taps * 1000.0 / rateElapsed) * 100).toLong() / 100.0 else 0.0
+        return json(
+            200,
+            Json.obj(
+                "ok" to true, "results" to results, "taps" to taps, "gestures" to gestures,
+                "merged" to merge, "gap_ms" to gap, "actual_rate" to rate, "max_per_sec" to tapRateLimiter.maxPerSec,
+                "steps_used" to actionStepLimiter.used(), "step_cap" to actionStepLimiter.maxSteps,
+            ),
+            corsHeaders,
+        )
+    }
+
+    private fun validateBatchItem(body: LinkedHashMap<String, Any?>, action: String, app: String, corsHeaders: Map<String, String>): HttpResponse? {
+        if (action == "open_app") {
+            val pkg = (body["package"] as? String)?.takeIf { it.isNotBlank() }
+                ?: (body["name"] as? String)?.takeIf { it.isNotBlank() }
+                ?: return json(400, err("package_required"), corsHeaders)
+            val resolved = pkg.takeIf { it.contains('.') } ?: backend.resolvePackage(pkg)
+            if (RefusedApps.isRefused(pkg) || RefusedApps.isRefused(resolved)) {
+                audit.log("open_app", resolved ?: pkg, null, "denied:refused_app")
+                return json(403, err("app_refused"), corsHeaders)
+            }
+            if (resolved.isNullOrBlank() || !allowlist.isAllowed(resolved)) {
+                audit.log("open_app", resolved ?: pkg, null, "denied:allowlist")
+                return json(403, err("app_not_allowed"), corsHeaders)
+            }
+            body["package"] = resolved
+        } else if (action == "open_url") {
+            val url = body["url"] as? String
+            if (url.isNullOrBlank() || !(url.startsWith("https://") || url.startsWith("http://"))) {
+                return json(400, err("bad_url"), corsHeaders)
+            }
+        } else if (action in currentAppActions) {
+            if (app.isNotBlank() && !allowlist.isAllowed(app)) {
+                audit.log(action, app, body["ref"] as? String, "denied:allowlist")
+                return json(403, err("app_not_allowed"), corsHeaders)
+            }
+        }
+        if (action == "tap" || action == "long_press") {
+            val ref = body["ref"] as? String
+            val target = backend.findTarget(ref)
+            val needsConfirm = (target != null && target.password) ||
+                (target != null && Destructive.requiresConfirm(action, target.text, target.desc))
+            if (needsConfirm) {
+                if (body["confirm"] != true || !gestureTokens.consume(body["gesture_token"] as? String)) {
+                    audit.log(action, app, ref, "denied:confirm_required")
+                    return json(403, err("confirm_required"), corsHeaders)
+                }
+            }
+        }
+        return null
     }
 
     private fun handleAskUser(req: HttpRequest, corsHeaders: Map<String, String>): HttpResponse {
@@ -197,7 +373,6 @@ class HttpRouter(
         if (action == "reply") {
             val text = body["text"] as? String
             if (text.isNullOrBlank()) return json(400, err("reply_text_required"), corsHeaders)
-            // A reply is sent only after the user gives a fresh gesture token.
             if (body["confirm"] != true || !gestureTokens.consume(body["gesture_token"] as? String)) {
                 audit.log("notification_reply", app, id, "denied:confirm_required")
                 return json(403, err("confirm_required"), corsHeaders)
