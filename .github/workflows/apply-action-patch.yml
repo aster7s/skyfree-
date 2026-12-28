@@ -1,0 +1,40 @@
+name: Apply Skyfree Action Mode patch
+
+on:
+  push:
+    paths:
+      - ".skyfree-patch/**"
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch files
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, gzip, pathlib
+          mapping = {
+              ".skyfree-patch/BridgeApp.kt.gz.b64": "bridge-android/app/src/main/java/com/skyfree/bridge/BridgeApp.kt",
+              ".skyfree-patch/BridgeAccessibilityService.kt.gz.b64": "bridge-android/app/src/main/java/com/skyfree/bridge/BridgeAccessibilityService.kt",
+          }
+          for src, dst in mapping.items():
+              raw = pathlib.Path(src).read_bytes()
+              if raw[:2] == b"\x1f\x8b":
+                  data = gzip.decompress(raw)
+              else:
+                  data = gzip.decompress(base64.b64decode(b"".join(raw.split())))
+              pathlib.Path(dst).write_bytes(data)
+              print(dst, len(data))
+          PY
+          git config user.name "skyfree-patch"
+          git config user.email "skyfree-patch@users.noreply.github.com"
+          git rm -r .skyfree-patch .github/workflows/apply-action-patch.yml
+          git add bridge-android
+          git commit -m "feat(bridge): Action Mode backend and merged taps"
+          git push
